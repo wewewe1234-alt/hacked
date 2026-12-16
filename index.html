@@ -1,0 +1,2029 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>三点圣殿：开发者全能视角沙盒 (Sanctuary 3D Sandbox)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700;800&family=Noto+Sans+SC:wght@400;500;700;900&display=swap');
+
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #0b131e;
+            color: #ece8e1;
+            font-family: 'Inter', 'Noto Sans SC', sans-serif;
+        }
+
+        #canvas-container {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            cursor: crosshair;
+        }
+
+        /* 2D 透视 ESP 与 FOV 磁力圆环叠加层 */
+        #esp-overlay-canvas {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 8;
+            pointer-events: none;
+        }
+
+        .tac-panel {
+            background: rgba(12, 20, 30, 0.84);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(236, 232, 225, 0.16);
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+        }
+
+        .tac-btn {
+            background: linear-gradient(135deg, #ff4655 0%, #e11d48 100%);
+            color: #ffffff;
+            transition: all 0.16s ease;
+            clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+        }
+
+        .tac-btn:hover {
+            filter: brightness(1.1);
+            transform: translateY(-1px);
+            box-shadow: 0 6px 20px rgba(255, 70, 85, 0.45);
+        }
+
+        .tac-btn-sec {
+            background: rgba(236, 232, 225, 0.08);
+            border: 1px solid rgba(236, 232, 225, 0.2);
+            color: #ece8e1;
+            transition: all 0.15s ease;
+        }
+
+        .tac-btn-sec:hover {
+            background: rgba(236, 232, 225, 0.18);
+            border-color: #12d6b0;
+        }
+
+        @keyframes floatDamage {
+            0% { opacity: 1; transform: translate(-50%, -50%) scale(1.2); }
+            70% { opacity: 0.95; transform: translate(-50%, -145%) scale(1.0); }
+            100% { opacity: 0; transform: translate(-50%, -195%) scale(0.88); }
+        }
+
+        .damage-popup {
+            position: fixed;
+            pointer-events: none;
+            font-family: 'JetBrains Mono', monospace;
+            font-weight: 800;
+            text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
+            animation: floatDamage 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+            z-index: 25;
+        }
+
+        #sniper-scope-overlay {
+            background: radial-gradient(circle at center, transparent 26%, rgba(5, 10, 15, 0.96) 27.5%, #050a0f 100%);
+        }
+
+        .mono-num {
+            font-family: 'JetBrains Mono', monospace;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* 自定义滑块样式 */
+        input[type="range"] {
+            accent-color: #12d6b0;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 3D 渲染画布容器 -->
+    <div id="canvas-container"></div>
+
+    <!-- 2D ESP 透视框 + FOV 磁力圆环 + 锁定连线画布 -->
+    <canvas id="esp-overlay-canvas"></canvas>
+
+    <!-- 浮动伤害数字层 -->
+    <div id="damage-layer" class="fixed inset-0 pointer-events-none z-20"></div>
+
+    <!-- 狙击枪 3x 倍镜全屏遮罩 -->
+    <div id="sniper-scope-overlay" class="fixed inset-0 z-15 pointer-events-none hidden flex items-center justify-center">
+        <div class="w-full h-[1px] bg-red-500/80"></div>
+        <div class="h-full w-[1px] bg-red-500/80 absolute"></div>
+        <div class="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_10px_#ef4444] absolute"></div>
+        <div class="absolute bottom-14 text-xs mono-num tracking-widest text-red-400 bg-black/75 px-3.5 py-1 rounded border border-red-500/40">
+            SNIPER OPTICS 3.0x · 右键退出倍镜
+        </div>
+    </div>
+
+    <!-- 主 HUD 层 -->
+    <div id="hud-layer" class="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
+
+        <!-- 顶部区域：左上遥测/坐标/战绩 + 右上可折叠开发者全能视角菜单 -->
+        <div class="flex items-start justify-between gap-3 w-full">
+
+            <!-- 左上角：性能遥测栏 + XYZ 坐标 + 击杀爆头统计 + 实时雷达小地图 -->
+            <div class="flex flex-col gap-2 pointer-events-auto max-w-[270px] sm:max-w-xs">
+                <!-- 性能 & 坐标栏 -->
+                <div class="tac-panel px-3 py-2 rounded-lg border-l-2 border-l-[#12d6b0] flex flex-col gap-1 text-xs mono-num">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-baseline gap-1">
+                            <span id="hud-fps" class="font-black text-emerald-400 text-sm">60</span>
+                            <span class="text-[10px] text-slate-400">FPS</span>
+                            <span id="hud-frametime" class="text-[10px] text-slate-400 ml-1">(16.6ms)</span>
+                        </div>
+                        <span id="hud-zone-label" class="text-[11px] font-bold text-cyan-300 truncate">攻方出生点</span>
+                    </div>
+
+                    <div class="flex items-center justify-between text-[11px] text-slate-300 border-t border-white/10 pt-1">
+                        <span id="hud-coords">XYZ: 0.0 / 0.0 / 40.0</span>
+                        <span class="text-amber-300 font-bold" id="hud-stats">击杀:0 · 爆头:0%</span>
+                    </div>
+                </div>
+
+                <!-- 激活模式状态徽章条 -->
+                <div id="active-badges" class="flex flex-wrap gap-1 text-[10px] font-bold">
+                    <span id="badge-f1" class="hidden px-2 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-200">[F1] FOV磁力吸附</span>
+                    <span id="badge-f2" class="hidden px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-rose-200">[F2] 全图透视ESP</span>
+                    <span id="badge-f3" class="hidden px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-amber-200">[F3] 自由飞行穿墙</span>
+                    <span id="badge-f4" class="hidden px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200">[F4] 无限弹药零后坐</span>
+                </div>
+
+                <!-- 迷你实时雷达俯视图 -->
+                <div class="tac-panel p-1 rounded-lg relative w-32 h-32 sm:w-36 sm:h-36 overflow-hidden border border-white/20">
+                    <canvas id="minimap-canvas" class="w-full h-full rounded"></canvas>
+                </div>
+            </div>
+
+            <!-- 中上：视角锁定与操作提示条 -->
+            <div class="hidden lg:flex flex-col items-center gap-1.5">
+                <div class="tac-panel px-4 py-1.5 rounded-full text-xs font-medium text-slate-200 border border-white/15 flex items-center gap-2">
+                    <span id="lock-status-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span id="lock-status-text">点击画面锁定鼠标视角（或按住左键拖拽 / 方向键旋转）· [H] 展开/收起全能沙盒面板</span>
+                </div>
+            </div>
+
+            <!-- 右上角：可折叠「开发者全能视角 / 辅助沙盒」控制台 -->
+            <div class="flex flex-col items-end gap-2 pointer-events-auto">
+                <!-- 展开/收起按钮 -->
+                <button id="btn-toggle-sandbox" class="tac-panel tac-btn-sec px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer border-r-2 border-r-[#12d6b0]">
+                    <span class="w-2 h-2 rounded-full bg-[#12d6b0] animate-pulse"></span>
+                    <span>开发者全能视角菜单 [H]</span>
+                    <span id="menu-chevron" class="text-slate-400">▼</span>
+                </button>
+
+                <!-- 折叠面板主体 -->
+                <div id="sandbox-panel" class="tac-panel w-72 sm:w-80 rounded-xl p-3.5 border-t-2 border-t-[#12d6b0] flex flex-col gap-3 text-xs max-h-[78vh] overflow-y-auto">
+                    
+                    <!-- [F1] FOV 磁力吸附 -->
+                    <div class="bg-slate-950/65 p-2.5 rounded-lg border border-white/10 flex flex-col gap-2">
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-cyan-300 flex items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-[10px] mono-num">F1</span>
+                                FOV 磁力吸附 (Aim-Assist)
+                            </span>
+                            <input id="chk-f1" type="checkbox" class="w-4 h-4 accent-cyan-400 cursor-pointer">
+                        </div>
+
+                        <div class="flex flex-col gap-1 text-[11px] text-slate-300">
+                            <div class="flex justify-between">
+                                <span>FOV 吸附圆圈半径</span>
+                                <span id="val-fov-radius" class="mono-num text-cyan-300">130px</span>
+                            </div>
+                            <input id="slider-fov-radius" type="range" min="50" max="280" step="5" value="130" class="w-full cursor-pointer">
+                        </div>
+
+                        <div class="flex flex-col gap-1 text-[11px] text-slate-300">
+                            <div class="flex justify-between">
+                                <span>吸附平滑度 (Smoothness)</span>
+                                <span id="val-aim-smooth" class="mono-num text-cyan-300">瞬锁 (100%)</span>
+                            </div>
+                            <input id="slider-aim-smooth" type="range" min="15" max="100" step="5" value="100" class="w-full cursor-pointer">
+                        </div>
+
+                        <div class="flex items-center justify-between text-[11px] pt-0.5">
+                            <span class="text-slate-400">优先锁定部位：</span>
+                            <div class="flex gap-1">
+                                <button id="btn-bone-head" class="px-2 py-0.5 rounded bg-cyan-500/30 border border-cyan-400 text-cyan-200 font-bold cursor-pointer">头部 Head</button>
+                                <button id="btn-bone-chest" class="px-2 py-0.5 rounded bg-white/5 border border-white/15 text-slate-400 cursor-pointer">胸部 Chest</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- [F2] 全图透视视觉 (3D X-Ray + 2D ESP) -->
+                    <div class="bg-slate-950/65 p-2.5 rounded-lg border border-white/10 flex flex-col gap-2">
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-rose-400 flex items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-[10px] mono-num">F2</span>
+                                全图透视视觉 (X-Ray ESP)
+                            </span>
+                            <input id="chk-f2" type="checkbox" class="w-4 h-4 accent-rose-500 cursor-pointer">
+                        </div>
+                        <div class="flex items-center justify-between text-[11px] text-slate-300">
+                            <span>显示底部射线引导线 (Tracers)</span>
+                            <input id="chk-esp-tracers" type="checkbox" checked class="w-3.5 h-3.5 accent-rose-400 cursor-pointer">
+                        </div>
+                    </div>
+
+                    <!-- [F3] 自由飞行 / 穿墙模式 -->
+                    <div class="bg-slate-950/65 p-2.5 rounded-lg border border-white/10 flex flex-col gap-1.5">
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-amber-300 flex items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-[10px] mono-num">F3</span>
+                                自由飞行 / 穿墙 (Fly/Noclip)
+                            </span>
+                            <input id="chk-f3" type="checkbox" class="w-4 h-4 accent-amber-400 cursor-pointer">
+                        </div>
+                        <p class="text-[10px] text-slate-400 leading-snug">
+                            WASD 沿准星三维飞行 · Space 爬升 · Shift 下降 · E 加速
+                        </p>
+                    </div>
+
+                    <!-- [F4] 无限弹药 & 零后坐力 + 目标巡逻 -->
+                    <div class="bg-slate-950/65 p-2.5 rounded-lg border border-white/10 flex flex-col gap-2">
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-emerald-300 flex items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-[10px] mono-num">F4</span>
+                                无限弹药 & 零后坐力
+                            </span>
+                            <input id="chk-f4" type="checkbox" class="w-4 h-4 accent-emerald-400 cursor-pointer">
+                        </div>
+                        <div class="flex items-center justify-between border-t border-white/10 pt-1.5">
+                            <span class="font-bold text-sky-300">目标移动巡逻 (Moving Bots)</span>
+                            <input id="chk-patrol" type="checkbox" class="w-4 h-4 accent-sky-400 cursor-pointer">
+                        </div>
+                    </div>
+
+                    <!-- 快捷点位传送与重置 -->
+                    <div class="flex flex-col gap-1.5">
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">快速传送至点位 (Quick Teleport)</span>
+                        <div class="grid grid-cols-3 gap-1 text-[11px]">
+                            <button class="tp-btn tac-btn-sec py-1.5 px-1 rounded text-center font-bold cursor-pointer" data-tp="spawn">出生点</button>
+                            <button class="tp-btn tac-btn-sec py-1.5 px-1 rounded text-center font-bold text-rose-300 cursor-pointer" data-tp="a_heaven">A点高台</button>
+                            <button class="tp-btn tac-btn-sec py-1.5 px-1 rounded text-center font-bold text-emerald-300 cursor-pointer" data-tp="mid">中路庭院</button>
+                            <button class="tp-btn tac-btn-sec py-1.5 px-1 rounded text-center font-bold text-teal-300 cursor-pointer" data-tp="b_site">B点神龛</button>
+                            <button class="tp-btn tac-btn-sec py-1.5 px-1 rounded text-center font-bold text-sky-300 cursor-pointer" data-tp="c_long">C点长廊</button>
+                            <button id="btn-respawn-bots" class="tac-btn-sec py-1.5 px-1 rounded text-center font-bold text-amber-300 cursor-pointer">复活全敌</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 底部区域：左下飞行/触屏辅助按钮 | 右下武器槽与弹药计数 -->
+        <div class="flex items-end justify-between gap-3 w-full">
+
+            <!-- 左下：沙盒内便捷触发按钮（无需记忆快捷键也能单手点按） -->
+            <div class="flex flex-wrap items-center gap-2 pointer-events-auto">
+                <button id="btn-quick-fire" class="tac-panel tac-btn-sec px-3.5 py-2 rounded-lg text-xs font-bold text-rose-300 border border-rose-400/40 active:scale-95 cursor-pointer">
+                    按住射击 / 吸附开火
+                </button>
+                <div id="fly-controls-bar" class="hidden items-center gap-1.5">
+                    <button id="btn-fly-up" class="tac-panel tac-btn-sec px-3 py-2 rounded-lg text-xs font-bold text-amber-300 cursor-pointer">▲ 爬升</button>
+                    <button id="btn-fly-down" class="tac-panel tac-btn-sec px-3 py-2 rounded-lg text-xs font-bold text-amber-300 cursor-pointer">▼ 下降</button>
+                </div>
+            </div>
+
+            <!-- 右下：武器槽位 [1][2][3] 与弹药栏 -->
+            <div class="flex flex-col items-end gap-1.5 pointer-events-auto ml-auto">
+                <div class="flex items-center gap-1">
+                    <button data-w="0" class="w-slot tac-panel px-2.5 py-1 rounded text-xs font-bold border-b-2 border-[#ff4655] text-white cursor-pointer">
+                        <span class="text-rose-400 mr-1">[1]</span>突击步枪
+                    </button>
+                    <button data-w="1" class="w-slot tac-panel px-2.5 py-1 rounded text-xs font-bold border-b-2 border-transparent text-slate-400 cursor-pointer">
+                        <span class="text-slate-400 mr-1">[2]</span>狙击步枪
+                    </button>
+                    <button data-w="2" class="w-slot tac-panel px-2.5 py-1 rounded text-xs font-bold border-b-2 border-transparent text-slate-400 cursor-pointer">
+                        <span class="text-slate-400 mr-1">[3]</span>战术匕首
+                    </button>
+                </div>
+
+                <div class="tac-panel px-4 py-2 rounded-lg border-r-4 border-r-[#ff4655] flex items-baseline gap-2">
+                    <span id="hud-ammo-cur" class="text-2xl sm:text-3xl font-black mono-num text-white">30</span>
+                    <span class="text-xs mono-num text-slate-400">/ <span id="hud-ammo-res">90</span></span>
+                    <span id="hud-weapon-name" class="ml-2 text-xs font-bold uppercase tracking-wider text-rose-400">ASSAULT RIFLE</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 欢迎启动遮罩层 -->
+    <div id="start-overlay" class="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#0b131e]/88 backdrop-blur-md">
+        <div class="tac-panel max-w-xl w-full p-6 sm:p-8 rounded-xl border-t-4 border-t-[#12d6b0] flex flex-col gap-5">
+            <div>
+                <span class="text-xs font-bold tracking-widest uppercase text-[#12d6b0]">SANCTUARY 3D DEVELOPER SANDBOX</span>
+                <h1 class="text-2xl sm:text-3xl font-black text-white mt-1">三点圣殿：开发者全能视角沙盒</h1>
+                <p class="text-sm text-slate-300 mt-2 leading-relaxed">
+                    沉浸式三包点修道院 3D 战术试验场。内置可视化游戏辅助算法演示台，可随时独立开关 <strong class="text-cyan-300">FOV 磁力吸附</strong>、<strong class="text-rose-400">全图 3D/2D 透视 ESP</strong>、<strong class="text-amber-300">自由飞行穿墙</strong> 与 <strong class="text-emerald-300">无限弹药零后坐力</strong>。
+                </p>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5 text-xs bg-slate-950/70 p-3.5 rounded-lg border border-white/10">
+                <div><span class="text-cyan-300 font-bold">[F1] FOV 磁力吸附</span>：圆圈内左键自动锁头</div>
+                <div><span class="text-rose-400 font-bold">[F2] 全图透视 ESP</span>：穿墙骨骼方框与距离</div>
+                <div><span class="text-amber-300 font-bold">[F3] 自由飞行穿墙</span>：俯瞰全图无重力漫游</div>
+                <div><span class="text-emerald-300 font-bold">[F4] 无限弹药零后坐</span>：无后坐连续火力</div>
+                <div><span class="text-white font-bold">[1][2][3] 切换武器</span>：步枪 / 3x狙击 / 匕首</div>
+                <div><span class="text-white font-bold">[H] 切换菜单面板</span>：自定义参数与传送</div>
+            </div>
+
+            <button id="btn-enter-sandbox" class="tac-btn w-full py-3.5 px-6 font-black text-base tracking-wider uppercase cursor-pointer">
+                进入开发者全能沙盒
+            </button>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * 《三点圣殿：开发者全能视角沙盒 (Sanctuary 3D Sandbox)》
+         * 核心架构：
+         * 1. 程序化 Web Audio API 音效（枪声、金属爆头 Dink、目标锁定提示音、飞行低频嗡鸣）
+         * 2. 三包点修道院 3D 地形（A包点与Heaven高台/斜坡、中路庭院与中窗、B包点神龛、C包点长廊与车库双门）
+         * 3. 开发者全能视角沙盒系统：
+         *    - [F1] FOV 磁力吸附：3D世界坐标实时投影至2D屏幕空间，计算准星圆圈内最近目标并进行瞬锁/平滑追踪
+         *    - [F2] 全图透视视觉：3D X-Ray depthTest:false 轮廓层 + 2D Canvas 穿墙方框、血条、头点与距离标签
+         *    - [F3] 自由飞行/穿墙：关闭重力与AABB碰撞，沿相机视线三维飞行
+         *    - [F4] 无限弹药 & 零后坐力
+         */
+
+        // ==========================================
+        // 1. Web Audio API 程序化音效引擎
+        // ==========================================
+        class SandboxAudio {
+            constructor() {
+                this.ctx = null;
+                this.lastLockBeepTime = 0;
+            }
+
+            init() {
+                if (!this.ctx) {
+                    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                    if (AudioCtx) this.ctx = new AudioCtx();
+                }
+                if (this.ctx && this.ctx.state === 'suspended') {
+                    this.ctx.resume();
+                }
+            }
+
+            // 武器开火音效
+            playWeaponFire(weaponId) {
+                if (!this.ctx) return;
+                const now = this.ctx.currentTime;
+
+                if (weaponId === 2) {
+                    const osc = this.ctx.createOscillator();
+                    const g = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(520, now);
+                    osc.frequency.exponentialRampToValueAtTime(140, now + 0.13);
+                    g.gain.setValueAtTime(0.15, now);
+                    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+                    osc.connect(g);
+                    g.connect(this.ctx.destination);
+                    osc.start(now);
+                    osc.stop(now + 0.15);
+                    return;
+                }
+
+                const dur = weaponId === 1 ? 0.42 : 0.13;
+                const bufSize = Math.floor(this.ctx.sampleRate * dur);
+                const buf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
+                const data = buf.getChannelData(0);
+                for (let i = 0; i < bufSize; i++) {
+                    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * dur * 0.25));
+                }
+                const noise = this.ctx.createBufferSource();
+                noise.buffer = buf;
+
+                const filter = this.ctx.createBiquadFilter();
+                filter.type = 'bandpass';
+                filter.frequency.setValueAtTime(weaponId === 1 ? 820 : 1240, now);
+
+                const gain = this.ctx.createGain();
+                gain.gain.setValueAtTime(weaponId === 1 ? 0.5 : 0.32, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+                noise.connect(filter);
+                filter.connect(gain);
+                gain.connect(this.ctx.destination);
+                noise.start(now);
+
+                const punch = this.ctx.createOscillator();
+                const pGain = this.ctx.createGain();
+                punch.type = 'triangle';
+                punch.frequency.setValueAtTime(weaponId === 1 ? 130 : 185, now);
+                punch.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+                pGain.gain.setValueAtTime(0.28, now);
+                pGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+                punch.connect(pGain);
+                pGain.connect(this.ctx.destination);
+                punch.start(now);
+                punch.stop(now + 0.11);
+            }
+
+            // 金属爆头 Dink 音效
+            playHeadshotDink() {
+                if (!this.ctx) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(2280, now);
+                osc.frequency.exponentialRampToValueAtTime(1480, now + 0.1);
+                gain.gain.setValueAtTime(0.32, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.13);
+            }
+
+            // 躯干命中音效
+            playBodyHit() {
+                if (!this.ctx) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(260, now);
+                osc.frequency.exponentialRampToValueAtTime(105, now + 0.06);
+                gain.gain.setValueAtTime(0.11, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.07);
+            }
+
+            // FOV 磁力吸附锁定提示音（防刷屏节流）
+            playLockBeep() {
+                if (!this.ctx) return;
+                const now = this.ctx.currentTime;
+                if (now - this.lastLockBeepTime < 0.25) return;
+                this.lastLockBeepTime = now;
+
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(1320, now);
+                osc.frequency.exponentialRampToValueAtTime(1760, now + 0.05);
+                gain.gain.setValueAtTime(0.07, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.065);
+            }
+
+            // 切换飞行模式启动音效
+            playFlyToggle(enabled) {
+                if (!this.ctx) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(enabled ? 220 : 480, now);
+                osc.frequency.exponentialRampToValueAtTime(enabled ? 520 : 180, now + 0.18);
+                gain.gain.setValueAtTime(0.14, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.21);
+            }
+        }
+
+        // ==========================================
+        // 2. 三点圣殿全能视角沙盒主类
+        // ==========================================
+        class SanctuarySandboxApp {
+            constructor() {
+                this.container = document.getElementById('canvas-container');
+                this.espCanvas = document.getElementById('esp-overlay-canvas');
+                this.espCtx = this.espCanvas.getContext('2d');
+                this.minimapCanvas = document.getElementById('minimap-canvas');
+                this.minimapCtx = this.minimapCanvas.getContext('2d');
+
+                this.audio = new SandboxAudio();
+
+                // 遥测统计
+                this.fpsFrames = 0;
+                this.fpsLastTime = performance.now();
+                this.kills = 0;
+                this.shotsHit = 0;
+                this.headshots = 0;
+
+                // 开发者全能视角状态开关
+                this.sandbox = {
+                    menuOpen: true,
+                    aimAssist: false,      // [F1] FOV 磁力吸附
+                    fovRadius: 130,        // FOV 半径 (px)
+                    aimSmoothness: 1.0,    // 0.15 ~ 1.0 (1.0 为瞬锁)
+                    targetBone: 'head',    // 'head' | 'chest'
+                    lockedBot: null,       // 当前锁定的目标对象
+                    espEnabled: false,     // [F2] 全图透视视觉
+                    espTracers: true,      // 底部引导射线
+                    flyNoclip: false,      // [F3] 自由飞行/穿墙
+                    infAmmoNoRecoil: false,// [F4] 无限弹药 & 零后坐力
+                    movingBots: false      // 目标移动巡逻
+                };
+
+                // 地图碰撞体与实体
+                this.colliders = [];
+                this.shootableMeshes = [];
+                this.zoneAreas = [];
+                this.bots = [];
+                this.tracers = [];
+                this.decals = [];
+
+                // 玩家状态
+                this.player = {
+                    pos: new THREE.Vector3(0, 0, 40),
+                    vel: new THREE.Vector3(0, 0, 0),
+                    yaw: 0,
+                    pitch: 0,
+                    radius: 0.42,
+                    standEyeH: 1.65,
+                    crouchEyeH: 1.05,
+                    curEyeH: 1.65,
+                    onGround: true,
+                    isCrouching: false
+                };
+
+                // 三款武器定义
+                this.weapons = [
+                    {
+                        id: 0, name: 'ASSAULT RIFLE',
+                        mag: 30, ammo: 30, reserve: 90,
+                        fireRate: 0.10, auto: true,
+                        headDmg: 160, bodyDmg: 40,
+                        recoilPitch: 0.022, recoilYaw: 0.011, speedMult: 1.0
+                    },
+                    {
+                        id: 1, name: 'SNIPER RIFLE',
+                        mag: 5, ammo: 5, reserve: 20,
+                        fireRate: 1.1, auto: false,
+                        headDmg: 255, bodyDmg: 150,
+                        recoilPitch: 0.085, recoilYaw: 0.015, speedMult: 0.85
+                    },
+                    {
+                        id: 2, name: 'TACTICAL KNIFE',
+                        mag: 1, ammo: 1, reserve: 1,
+                        fireRate: 0.4, auto: false,
+                        headDmg: 160, bodyDmg: 75,
+                        recoilPitch: 0, recoilYaw: 0, speedMult: 1.25
+                    }
+                ];
+
+                this.curWeapon = 0;
+                this.fireCooldown = 0;
+                this.isReloading = false;
+                this.reloadTimer = 0;
+                this.mouseDown = false;
+                this.isScoped = false;
+                this.recoilPitch = 0;
+                this.recoilYaw = 0;
+                this.swayTimer = 0;
+                this.kickZ = 0;
+
+                // 点位传送坐标预设
+                this.teleports = {
+                    spawn:    { pos: new THREE.Vector3(0, 0, 40),    yaw: 0,     pitch: 0 },
+                    a_heaven: { pos: new THREE.Vector3(24.5, 3.45, -33.5), yaw: -0.35, pitch: -0.18 },
+                    mid:      { pos: new THREE.Vector3(0, 0, 14),    yaw: 0,     pitch: 0.04 },
+                    b_site:   { pos: new THREE.Vector3(0, 0, -11),   yaw: 0,     pitch: 0 },
+                    c_long:   { pos: new THREE.Vector3(-34, 0, 14),  yaw: -0.06, pitch: 0.03 }
+                };
+
+                this.keys = {};
+                this.isPointerLocked = false;
+                this.isDraggingLook = false;
+                this.lastMouseX = 0;
+                this.lastMouseY = 0;
+                this.flyButtonUp = false;
+                this.flyButtonDown = false;
+
+                this.initThree();
+                this.buildTextures();
+                this.buildMonasteryMap();
+                this.buildViewmodel();
+                this.spawnFourteenBots();
+                this.bindEvents();
+                this.handleResize();
+
+                this.clock = new THREE.Clock();
+                this.animate = this.animate.bind(this);
+                requestAnimationFrame(this.animate);
+            }
+
+            // 初始化 Three.js 场景与日光渲染
+            initThree() {
+                this.scene = new THREE.Scene();
+                this.scene.background = new THREE.Color(0x93c5fd);
+                this.scene.fog = new THREE.FogExp2(0xbae6fd, 0.0045);
+
+                this.camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.1, 260);
+                this.camera.rotation.order = 'YXZ';
+                this.scene.add(this.camera);
+
+                this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+                this.renderer.shadowMap.enabled = true;
+                this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+                this.renderer.outputEncoding = THREE.sRGBEncoding;
+                this.container.appendChild(this.renderer.domElement);
+
+                // 渐变天空穹顶
+                const skyCanvas = document.createElement('canvas');
+                skyCanvas.width = 16;
+                skyCanvas.height = 128;
+                const sCtx = skyCanvas.getContext('2d');
+                const grad = sCtx.createLinearGradient(0, 0, 0, 128);
+                grad.addColorStop(0.0, '#1e3a8a');
+                grad.addColorStop(0.5, '#3b82f6');
+                grad.addColorStop(0.85, '#dbeafe');
+                grad.addColorStop(1.0, '#fef3c7');
+                sCtx.fillStyle = grad;
+                sCtx.fillRect(0, 0, 16, 128);
+                this.scene.add(new THREE.Mesh(
+                    new THREE.SphereGeometry(195, 24, 16),
+                    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(skyCanvas), side: THREE.BackSide, fog: false })
+                ));
+
+                // 半球光 + 平行方向光软阴影
+                this.scene.add(new THREE.HemisphereLight(0xf0f9ff, 0x92400e, 0.85));
+
+                const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.05);
+                dirLight.position.set(36, 72, 28);
+                dirLight.castShadow = true;
+                dirLight.shadow.mapSize.width = 2048;
+                dirLight.shadow.mapSize.height = 2048;
+                dirLight.shadow.camera.near = 10;
+                dirLight.shadow.camera.far = 175;
+                const d = 62;
+                dirLight.shadow.camera.left = -d;
+                dirLight.shadow.camera.right = d;
+                dirLight.shadow.camera.top = d;
+                dirLight.shadow.camera.bottom = -d;
+                dirLight.shadow.bias = -0.0005;
+                this.scene.add(dirLight);
+            }
+
+            // 程序化生成网格地面、暖石墙面、红木支柱与木箱纹理
+            buildTextures() {
+                const makeTex = (bg, fg, pattern = 'brick') => {
+                    const c = document.createElement('canvas');
+                    c.width = 256;
+                    c.height = 256;
+                    const ctx = c.getContext('2d');
+                    ctx.fillStyle = bg;
+                    ctx.fillRect(0, 0, 256, 256);
+
+                    ctx.fillStyle = fg;
+                    if (pattern === 'brick') {
+                        for (let y = 0; y < 256; y += 32) {
+                            ctx.fillRect(0, y, 256, 2);
+                            const off = (y / 32) % 2 === 0 ? 0 : 32;
+                            for (let x = off; x < 256; x += 64) ctx.fillRect(x, y, 2, 32);
+                        }
+                    } else if (pattern === 'wood') {
+                        for (let x = 0; x < 256; x += 16) ctx.fillRect(x, 0, 2, 256);
+                    } else if (pattern === 'crate') {
+                        ctx.strokeStyle = fg;
+                        ctx.lineWidth = 10;
+                        ctx.strokeRect(12, 12, 232, 232);
+                        ctx.beginPath();
+                        ctx.moveTo(12, 12);
+                        ctx.lineTo(244, 244);
+                        ctx.moveTo(244, 12);
+                        ctx.lineTo(12, 244);
+                        ctx.stroke();
+                    } else {
+                        for (let y = 0; y < 256; y += 64) {
+                            ctx.fillRect(0, y, 256, 2);
+                            ctx.fillRect(y, 0, 2, 256);
+                        }
+                    }
+
+                    for (let i = 0; i < 240; i++) {
+                        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.05)';
+                        ctx.fillRect((i * 53) % 256, (i * 97) % 256, 3, 3);
+                    }
+                    const tex = new THREE.CanvasTexture(c);
+                    tex.wrapS = THREE.RepeatWrapping;
+                    tex.wrapT = THREE.RepeatWrapping;
+                    tex.repeat.set(pattern === 'crate' ? 1 : 3, pattern === 'crate' ? 1 : 3);
+                    return tex;
+                };
+
+                this.mats = {
+                    floorGrid: new THREE.MeshStandardMaterial({ map: makeTex('#cbbba0', '#a8987e', 'tile'), roughness: 0.85 }),
+                    stoneWall: new THREE.MeshStandardMaterial({ map: makeTex('#e7dcc8', '#cbbba0', 'brick'), roughness: 0.82 }),
+                    brickGrey: new THREE.MeshStandardMaterial({ map: makeTex('#94a3b8', '#64748b', 'brick'), roughness: 0.86 }),
+                    redPillar: new THREE.MeshStandardMaterial({ map: makeTex('#991b1b', '#7f1d1d', 'wood'), roughness: 0.65 }),
+                    darkWood: new THREE.MeshStandardMaterial({ map: makeTex('#5c3a21', '#3e2513', 'wood'), roughness: 0.72 }),
+                    woodCrate: new THREE.MeshStandardMaterial({ map: makeTex('#b45309', '#78350f', 'crate'), roughness: 0.68 }),
+                    grassMat: new THREE.MeshStandardMaterial({ map: makeTex('#4d7c0f', '#3f6212', 'tile'), roughness: 0.9 }),
+                    goldShrine: new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.25, metalness: 0.85 }),
+                    padA: new THREE.MeshBasicMaterial({ color: 0xff4655, transparent: true, opacity: 0.28, side: THREE.DoubleSide }),
+                    padB: new THREE.MeshBasicMaterial({ color: 0x12d6b0, transparent: true, opacity: 0.28, side: THREE.DoubleSide }),
+                    padC: new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
+                };
+            }
+
+            addBox(x, y, z, w, h, d, mat, opts = {}) {
+                const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+                mesh.position.set(x, y + h / 2, z);
+                mesh.castShadow = opts.castShadow !== false;
+                mesh.receiveShadow = true;
+                this.scene.add(mesh);
+
+                if (opts.shootable !== false) this.shootableMeshes.push(mesh);
+                if (opts.collide !== false) {
+                    this.colliders.push({
+                        minX: x - w / 2, maxX: x + w / 2,
+                        minY: y, maxY: y + h,
+                        minZ: z - d / 2, maxZ: z + d / 2,
+                        isRamp: !!opts.isRamp
+                    });
+                }
+                return mesh;
+            }
+
+            addRamp(x, startY, endY, z, w, d, axis = 'z', dir = -1, mat) {
+                const steps = 10;
+                const totalH = endY - startY;
+                for (let i = 0; i < steps; i++) {
+                    const stepH = totalH * ((i + 1) / steps);
+                    const sx = axis === 'x' ? x - (d / 2) * dir + (d / steps) * (i + 0.5) * dir : x;
+                    const sz = axis === 'z' ? z - (d / 2) * dir + (d / steps) * (i + 0.5) * dir : z;
+                    const sw = axis === 'x' ? d / steps : w;
+                    const sd = axis === 'z' ? d / steps : w;
+                    this.addBox(sx, startY, sz, sw, stepH, sd, mat, { isRamp: true });
+                }
+            }
+
+            // 构建三包点修道院地图
+            buildMonasteryMap() {
+                const ground = new THREE.Mesh(new THREE.PlaneGeometry(108, 112), this.mats.floorGrid);
+                ground.rotation.x = -Math.PI / 2;
+                ground.receiveShadow = true;
+                this.scene.add(ground);
+                this.shootableMeshes.push(ground);
+
+                const grass = new THREE.Mesh(new THREE.PlaneGeometry(14, 15), this.mats.grassMat);
+                grass.rotation.x = -Math.PI / 2;
+                grass.position.set(0, 0.02, 12);
+                grass.receiveShadow = true;
+                this.scene.add(grass);
+
+                // 外围城墙
+                this.addBox(0, 0, -47, 94, 7.5, 2, this.mats.brickGrey);
+                this.addBox(0, 0, 47, 94, 7.5, 2, this.mats.brickGrey);
+                this.addBox(46, 0, 0, 2, 7.5, 96, this.mats.brickGrey);
+                this.addBox(-46, 0, 0, 2, 7.5, 96, this.mats.brickGrey);
+
+                this.zoneAreas = [
+                    { minX: -18, maxX: 18, minZ: 32, maxZ: 46, label: '攻方出生点' },
+                    { minX: 18,  maxX: 45, minZ: 20, maxZ: 44, label: 'A 大厅' },
+                    { minX: 28,  maxX: 45, minZ: -14, maxZ: 20, label: 'A 长通道' },
+                    { minX: 11,  maxX: 25, minZ: -14, maxZ: 12, label: 'A 小通道' },
+                    { minX: 18,  maxX: 45, minZ: -44, maxZ: -14, label: 'A 包点 / 二楼高台' },
+                    { minX: -10, maxX: 10, minZ: 4,  maxZ: 26, label: '中路庭院' },
+                    { minX: -10, maxX: 10, minZ: -6, maxZ: 4,  label: '中窗区域' },
+                    { minX: -10, maxX: 10, minZ: -26, maxZ: -6, label: 'B 包点神龛' },
+                    { minX: -22, maxX: -8, minZ: -8, maxZ: 12, label: '车库双门' },
+                    { minX: -45, maxX: -26, minZ: -14, maxZ: 20, label: 'C 长通道' },
+                    { minX: -45, maxX: -20, minZ: -44, maxZ: -14, label: 'C 包点 / 高台' },
+                    { minX: -20, maxX: 20, minZ: -46, maxZ: -32, label: '守方出生点' }
+                ];
+
+                // 东侧 A 包点、A 二楼高台与斜坡
+                this.addBox(14, 0, 28, 2.5, 5.8, 16, this.mats.stoneWall);
+                this.addBox(25.5, 0, 2, 7.5, 5.8, 26, this.mats.stoneWall);
+                this.addBox(41.5, 0, 4, 4.5, 5.5, 4.0, this.mats.brickGrey);
+                this.addBox(42.5, 0, -2.5, 2.0, 1.35, 2.0, this.mats.woodCrate);
+                this.addBox(10.5, 0, 2, 2.5, 5.8, 24, this.mats.stoneWall);
+                this.addBox(20, 0, -13, 6.5, 5.8, 2.2, this.mats.stoneWall);
+
+                const padA = new THREE.Mesh(new THREE.PlaneGeometry(17, 17), this.mats.padA);
+                padA.rotation.x = -Math.PI / 2;
+                padA.position.set(31, 0.03, -24);
+                this.scene.add(padA);
+
+                this.addBox(30.5, 0, -23.5, 2.4, 2.35, 2.4, this.mats.woodCrate);
+                this.addBox(32.8, 0, -24.5, 1.6, 1.25, 1.6, this.mats.woodCrate);
+                this.addBox(39.0, 0, -28.0, 2.2, 1.5, 2.2, this.mats.darkWood);
+
+                // A 二楼阳台与斜坡
+                this.addBox(24.5, 3.0, -34.5, 14, 0.45, 7.5, this.mats.redPillar);
+                this.addBox(24.5, 3.45, -31.0, 12, 0.95, 0.35, this.mats.darkWood);
+                this.addRamp(14.5, 0, 3.0, -34.5, 4.5, 7.5, 'x', 1, this.mats.darkWood);
+                this.addBox(19, 0, -41, 22, 6.0, 2.5, this.mats.brickGrey);
+
+                // 中路庭院、中窗与 B 包点神龛
+                this.addBox(1.5, 0, 11.5, 2.1, 1.5, 2.1, this.mats.woodCrate);
+                this.addBox(-0.8, 0, 12.2, 1.4, 1.0, 1.4, this.mats.darkWood);
+
+                this.addBox(-6.5, 0, -2, 6.5, 5.8, 1.8, this.mats.redPillar);
+                this.addBox(6.5, 0, -2, 6.5, 5.8, 1.8, this.mats.redPillar);
+                this.addBox(0, 0, -2, 6.5, 1.15, 1.8, this.mats.redPillar);
+                this.addBox(0, 3.35, -2, 6.5, 2.45, 1.8, this.mats.redPillar);
+
+                const padB = new THREE.Mesh(new THREE.PlaneGeometry(16, 15), this.mats.padB);
+                padB.rotation.x = -Math.PI / 2;
+                padB.position.set(0, 0.03, -17);
+                this.scene.add(padB);
+
+                this.addBox(0, 0, -16.5, 2.6, 1.1, 2.6, this.mats.darkWood);
+                const shrineOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.85, 0), this.mats.goldShrine);
+                shrineOrb.position.set(0, 2.35, -16.5);
+                this.scene.add(shrineOrb);
+
+                this.addBox(0, 0, -23.5, 3.2, 2.1, 1.6, this.mats.woodCrate);
+                this.addBox(-5.5, 0, -15.5, 1.3, 5.8, 1.3, this.mats.redPillar);
+                this.addBox(5.5, 0, -15.5, 1.3, 5.8, 1.3, this.mats.redPillar);
+                this.addBox(-9.5, 0, -17, 2.2, 5.8, 14, this.mats.redPillar);
+                this.addBox(9.5, 0, -17, 2.2, 5.8, 14, this.mats.redPillar);
+
+                // 西侧车库双门与 C 长廊、C 包点
+                this.addBox(-14, 0, 28, 2.5, 5.8, 16, this.mats.stoneWall);
+                this.addBox(-10.5, 0, 9.5, 2.0, 5.8, 9.0, this.mats.stoneWall);
+                this.addBox(-10.5, 0, -4.5, 2.0, 5.8, 4.5, this.mats.stoneWall);
+                this.addBox(-10.5, 3.4, 2.0, 2.0, 2.4, 6.2, this.mats.redPillar);
+                this.addBox(-10.5, 0, -0.4, 0.3, 3.35, 1.3, this.mats.darkWood);
+                this.addBox(-10.5, 0, 4.4, 0.3, 3.35, 1.3, this.mats.darkWood);
+
+                this.addBox(-18, 0, 10, 14, 5.8, 2.4, this.mats.stoneWall);
+                this.addBox(-26.5, 0, 14, 3.0, 5.8, 18, this.mats.stoneWall);
+                this.addBox(-26.5, 0, 0.5, 3.0, 5.8, 3.5, this.mats.brickGrey);
+
+                const padC = new THREE.Mesh(new THREE.PlaneGeometry(17, 17), this.mats.padC);
+                padC.rotation.x = -Math.PI / 2;
+                padC.position.set(-33, 0.03, -24);
+                this.scene.add(padC);
+
+                this.addBox(-33.5, 0, -23.5, 2.4, 2.35, 2.4, this.mats.woodCrate);
+                this.addBox(-41.5, 0, -16.5, 2.4, 1.45, 3.4, this.mats.darkWood);
+                this.addBox(-42.5, 0, -13.2, 3.0, 4.5, 2.2, this.mats.brickGrey);
+
+                this.addBox(-34.5, 0, -35.5, 16.5, 1.65, 7.5, this.mats.redPillar);
+                this.addRamp(-28.5, 0, 1.65, -29.2, 5.2, 4.5, 'z', -1, this.mats.darkWood);
+                this.addBox(-36.5, 1.65, -33.2, 2.2, 1.15, 1.6, this.mats.woodCrate);
+                this.addBox(-19, 0, -41, 22, 6.0, 2.5, this.mats.brickGrey);
+            }
+
+            // 构建第一人称戴手套双手与三把可切换武器
+            buildViewmodel() {
+                this.viewmodelGroup = new THREE.Group();
+                this.viewmodelGroup.position.set(0.26, -0.25, -0.46);
+                this.camera.add(this.viewmodelGroup);
+
+                const gloveMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75 });
+                const cuffMat = new THREE.MeshStandardMaterial({ color: 0xff4655, roughness: 0.5 });
+                const gunMetal = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.85 });
+                const goldAccent = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.25, metalness: 0.85 });
+                const cyanAccent = new THREE.MeshStandardMaterial({ color: 0x12d6b0, roughness: 0.3, metalness: 0.6 });
+
+                // 右手战术手套
+                const rHand = new THREE.Group();
+                rHand.add(new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.06, 0.11), gloveMat));
+                const rWrist = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 0.14, 10), cuffMat);
+                rWrist.rotation.x = Math.PI / 2;
+                rWrist.position.set(0, -0.01, 0.11);
+                rHand.add(rWrist);
+                rHand.position.set(0.01, -0.06, 0.04);
+                this.viewmodelGroup.add(rHand);
+
+                // 左手托枪手套
+                const lHand = new THREE.Group();
+                lHand.add(new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.055, 0.1), gloveMat));
+                const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.04, 0.18, 10), gloveMat);
+                lArm.rotation.set(Math.PI / 3, 0, -0.4);
+                lArm.position.set(-0.07, -0.06, 0.08);
+                lHand.add(lArm);
+                lHand.position.set(-0.04, -0.03, -0.22);
+                this.leftHandMesh = lHand;
+                this.viewmodelGroup.add(lHand);
+
+                // [0] 突击步枪
+                const rifle = new THREE.Group();
+                rifle.add(new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.105, 0.52), gunMetal));
+                const rBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.34, 10), gunMetal);
+                rBarrel.rotation.x = Math.PI / 2;
+                rBarrel.position.set(0, 0.02, -0.4);
+                const rRail = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.022, 0.38), goldAccent);
+                rRail.position.set(0, 0.048, -0.04);
+                const rMag = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.18, 0.08), cuffMat);
+                rMag.position.set(0, -0.11, -0.05);
+                rMag.rotation.x = 0.2;
+                rifle.add(rBarrel, rRail, rMag);
+
+                // [1] 狙击步枪
+                const sniper = new THREE.Group();
+                sniper.add(new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.115, 0.6), cuffMat));
+                const sBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.021, 0.56, 12), gunMetal);
+                sBarrel.rotation.x = Math.PI / 2;
+                sBarrel.position.set(0, 0.024, -0.54);
+                const sScope = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.035, 0.32, 14), gunMetal);
+                sScope.rotation.x = Math.PI / 2;
+                sScope.position.set(0, 0.092, -0.04);
+                const sLens = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.02, 14), cyanAccent);
+                sLens.rotation.x = Math.PI / 2;
+                sLens.position.set(0, 0.092, -0.2);
+                sniper.add(sBarrel, sScope, sLens);
+                sniper.visible = false;
+
+                // [2] 战术匕首
+                const knife = new THREE.Group();
+                knife.add(new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.04, 0.15), gunMetal));
+                const kBlade = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.045, 0.22), cyanAccent);
+                kBlade.position.set(0, 0.015, -0.16);
+                kBlade.rotation.x = -0.24;
+                knife.add(kBlade);
+                knife.visible = false;
+
+                // 枪口火光与动态光源
+                const flashMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0 });
+                this.muzzleStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), flashMat);
+                this.muzzleStar.position.set(0, 0.03, -0.62);
+                this.viewmodelGroup.add(this.muzzleStar);
+
+                this.muzzleLight = new THREE.PointLight(0xfef08a, 0, 6);
+                this.muzzleLight.position.set(0, 0.05, -0.65);
+                this.viewmodelGroup.add(this.muzzleLight);
+
+                this.weaponMeshes = [rifle, sniper, knife];
+                this.viewmodelGroup.add(rifle, sniper, knife);
+            }
+
+            // 生成 14 个经典站位战术机器人（含 3D X-Ray 透视轮廓层）
+            spawnFourteenBots() {
+                const spots = [
+                    { name: 'A二楼高台', x: 24.5,  y: 3.45, z: -31.8, yaw: 0,           axis: 'x', range: 2.0 },
+                    { name: 'A点死角',   x: 27.5,  y: 0.0,  z: -35.5, yaw: 0,           axis: 'x', range: 1.6 },
+                    { name: 'A后点掩体', x: 37.5,  y: 0.0,  z: -29.5, yaw: 0,           axis: 'x', range: 1.4 },
+                    { name: 'A长掩体',   x: 40.2,  y: 0.0,  z: -2.5,  yaw: 0,           axis: 'x', range: 1.6 },
+                    { name: 'A小出口',   x: 19.5,  y: 0.0,  z: -10.5, yaw: 0,           axis: 'x', range: 1.5 },
+                    { name: 'B中窗架点', x: 0.0,   y: 1.15, z: -2.0,  yaw: 0,           axis: 'x', range: 1.7 },
+                    { name: 'B神殿柱',   x: -6.8,  y: 0.0,  z: -15.5, yaw: 0,           axis: 'x', range: 1.2 },
+                    { name: 'B后箱架点', x: 2.3,   y: 0.0,  z: -22.5, yaw: 0,           axis: 'x', range: 1.4 },
+                    { name: '车库双门后',x: -11.5, y: 0.0,  z: 2.0,   yaw: Math.PI / 2, axis: 'z', range: 1.4 },
+                    { name: '车库连接处',x: -15.5, y: 0.0,  z: -16.5, yaw: 0,           axis: 'x', range: 1.4 },
+                    { name: 'C点高台',   x: -35.5, y: 1.65, z: -31.8, yaw: 0,           axis: 'x', range: 1.9 },
+                    { name: 'C后木堆',   x: -38.8, y: 0.0,  z: -16.5, yaw: Math.PI / 2, axis: 'z', range: 1.4 },
+                    { name: 'C长拐角',   x: -29.2, y: 0.0,  z: -3.5,  yaw: 0,           axis: 'x', range: 1.5 },
+                    { name: '中路庭院',  x: -2.2,  y: 0.0,  z: 11.5,  yaw: 0,           axis: 'x', range: 1.5 }
+                ];
+
+                const chestMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.4 });
+                const limbMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
+                const headMat = new THREE.MeshStandardMaterial({
+                    color: 0xff4655,
+                    emissive: 0xbe123c,
+                    emissiveIntensity: 0.55,
+                    roughness: 0.2
+                });
+
+                // [F2] 3D X-Ray 透视轮廓材质 (depthTest: false 穿透墙壁渲染)
+                const xrayMat = new THREE.MeshBasicMaterial({
+                    color: 0xff4655,
+                    wireframe: true,
+                    transparent: true,
+                    opacity: 0.55,
+                    depthTest: false
+                });
+
+                spots.forEach((s, idx) => {
+                    const group = new THREE.Group();
+                    group.position.set(s.x, s.y, s.z);
+                    group.rotation.y = s.yaw;
+
+                    const legGeo = new THREE.BoxGeometry(0.18, 0.72, 0.2);
+                    const legL = new THREE.Mesh(legGeo, limbMat);
+                    legL.position.set(-0.14, 0.36, 0.04);
+                    const legR = new THREE.Mesh(legGeo, limbMat);
+                    legR.position.set(0.14, 0.36, -0.04);
+
+                    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.68, 0.32), chestMat);
+                    torso.position.y = 1.06;
+                    torso.castShadow = true;
+
+                    const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.165, 16, 14), headMat);
+                    headSphere.position.y = 1.55;
+                    headSphere.castShadow = true;
+
+                    // 3D X-Ray 透视剪影网格（默认隐藏，开启 [F2] 时显现）
+                    const xrayShell = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.72, 0.42), xrayMat);
+                    xrayShell.position.y = 0.86;
+                    xrayShell.renderOrder = 999;
+                    xrayShell.visible = false;
+
+                    group.add(legL, legR, torso, headSphere, xrayShell);
+                    this.scene.add(group);
+
+                    const bot = {
+                        name: s.name,
+                        baseX: s.x,
+                        baseY: s.y,
+                        baseZ: s.z,
+                        axis: s.axis,
+                        range: s.range,
+                        phase: idx * 1.15,
+                        group,
+                        headSphere,
+                        torso,
+                        legL,
+                        legR,
+                        xrayShell,
+                        hp: 150,
+                        maxHp: 150,
+                        alive: true,
+                        collapseTimer: 0,
+                        respawnTimer: 0
+                    };
+
+                    headSphere.userData = { bot, isHead: true };
+                    torso.userData = { bot, isHead: false };
+                    legL.userData = { bot, isHead: false };
+                    legR.userData = { bot, isHead: false };
+                    this.bots.push(bot);
+                });
+            }
+
+            // 绑定输入与所有 UI 交互
+            bindEvents() {
+                window.addEventListener('resize', () => this.handleResize());
+
+                document.getElementById('btn-enter-sandbox').addEventListener('click', () => {
+                    this.audio.init();
+                    document.getElementById('start-overlay').classList.add('hidden');
+                    this.tryLockPointer();
+                });
+
+                this.renderer.domElement.addEventListener('click', () => {
+                    if (!this.isPointerLocked && document.getElementById('start-overlay').classList.contains('hidden')) {
+                        this.audio.init();
+                        this.tryLockPointer();
+                    }
+                });
+
+                document.addEventListener('pointerlockchange', () => {
+                    this.isPointerLocked = document.pointerLockElement === this.renderer.domElement;
+                    const dot = document.getElementById('lock-status-dot');
+                    const txt = document.getElementById('lock-status-text');
+                    if (this.isPointerLocked) {
+                        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+                        txt.textContent = '鼠标已锁定 · 按 [H] 展开/收起菜单 · [F1] 磁力吸附 · [F2] 全图透视 · [F3] 自由飞行';
+                    } else {
+                        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+                        txt.textContent = '鼠标未锁定（可直接点击右侧面板或按住左键拖拽转动视角）· 点击画面可锁定准星';
+                        this.setSniperScope(false);
+                    }
+                });
+
+                // 双模式视角转动（PointerLock + 沙盒拖拽兼容）
+                document.addEventListener('mousemove', (e) => {
+                    if (!document.getElementById('start-overlay').classList.contains('hidden')) return;
+                    const zoomFactor = this.isScoped ? 0.45 : 1.0;
+                    const sens = 0.0021 * zoomFactor;
+
+                    if (this.isPointerLocked) {
+                        this.player.yaw -= e.movementX * sens;
+                        this.player.pitch = Math.max(-1.48, Math.min(1.48, this.player.pitch - e.movementY * sens));
+                    } else if (this.isDraggingLook) {
+                        const dx = e.clientX - this.lastMouseX;
+                        const dy = e.clientY - this.lastMouseY;
+                        this.lastMouseX = e.clientX;
+                        this.lastMouseY = e.clientY;
+                        this.player.yaw -= dx * sens * 1.4;
+                        this.player.pitch = Math.max(-1.48, Math.min(1.48, this.player.pitch - dy * sens * 1.4));
+                    }
+                });
+
+                this.renderer.domElement.addEventListener('mousedown', (e) => {
+                    if (!document.getElementById('start-overlay').classList.contains('hidden')) return;
+                    this.audio.init();
+                    if (e.button === 0) {
+                        this.mouseDown = true;
+                        if (!this.isPointerLocked) {
+                            this.isDraggingLook = true;
+                            this.lastMouseX = e.clientX;
+                            this.lastMouseY = e.clientY;
+                        }
+                        this.fireWeapon();
+                    } else if (e.button === 2) {
+                        if (this.curWeapon === 1 && !this.isReloading) {
+                            this.setSniperScope(!this.isScoped);
+                        } else if (this.curWeapon === 2) {
+                            this.fireWeapon();
+                        }
+                    }
+                });
+
+                window.addEventListener('mouseup', (e) => {
+                    if (e.button === 0) {
+                        this.mouseDown = false;
+                        this.isDraggingLook = false;
+                    }
+                });
+
+                document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+                // 键盘快捷键（F1-F4 切换开发者全能功能，H 折叠面板）
+                window.addEventListener('keydown', (e) => {
+                    this.keys[e.code] = true;
+
+                    if (e.code === 'F1') { e.preventDefault(); this.toggleFeature('aimAssist'); }
+                    if (e.code === 'F2') { e.preventDefault(); this.toggleFeature('espEnabled'); }
+                    if (e.code === 'F3') { e.preventDefault(); this.toggleFeature('flyNoclip'); }
+                    if (e.code === 'F4') { e.preventDefault(); this.toggleFeature('infAmmoNoRecoil'); }
+                    if (e.code === 'KeyH') { this.toggleSandboxMenu(); }
+
+                    if (e.code === 'Digit1') this.switchWeapon(0);
+                    if (e.code === 'Digit2') this.switchWeapon(1);
+                    if (e.code === 'Digit3') this.switchWeapon(2);
+                    if (e.code === 'KeyR') this.startReload();
+
+                    if (e.code === 'Space' && !this.sandbox.flyNoclip && this.player.onGround) {
+                        this.player.vel.y = 7.4;
+                        this.player.onGround = false;
+                        e.preventDefault();
+                    }
+                });
+
+                window.addEventListener('keyup', (e) => {
+                    this.keys[e.code] = false;
+                });
+
+                // 折叠/展开右上角沙盒面板
+                document.getElementById('btn-toggle-sandbox').addEventListener('click', () => this.toggleSandboxMenu());
+
+                // 复选框绑定
+                document.getElementById('chk-f1').addEventListener('change', (e) => this.setFeature('aimAssist', e.target.checked));
+                document.getElementById('chk-f2').addEventListener('change', (e) => this.setFeature('espEnabled', e.target.checked));
+                document.getElementById('chk-f3').addEventListener('change', (e) => this.setFeature('flyNoclip', e.target.checked));
+                document.getElementById('chk-f4').addEventListener('change', (e) => this.setFeature('infAmmoNoRecoil', e.target.checked));
+                document.getElementById('chk-esp-tracers').addEventListener('change', (e) => this.sandbox.espTracers = e.target.checked);
+                document.getElementById('chk-patrol').addEventListener('change', (e) => this.sandbox.movingBots = e.target.checked);
+
+                // FOV 半径滑块
+                const fovSlider = document.getElementById('slider-fov-radius');
+                fovSlider.addEventListener('input', () => {
+                    this.sandbox.fovRadius = parseInt(fovSlider.value, 10);
+                    document.getElementById('val-fov-radius').textContent = `${this.sandbox.fovRadius}px`;
+                });
+
+                // 平滑度滑块
+                const smoothSlider = document.getElementById('slider-aim-smooth');
+                smoothSlider.addEventListener('input', () => {
+                    const pct = parseInt(smoothSlider.value, 10);
+                    this.sandbox.aimSmoothness = pct / 100;
+                    document.getElementById('val-aim-smooth').textContent = pct === 100 ? '瞬锁 (100%)' : `平滑 (${pct}%)`;
+                });
+
+                // 优先锁定部位切换 (头部 / 胸部)
+                const btnHead = document.getElementById('btn-bone-head');
+                const btnChest = document.getElementById('btn-bone-chest');
+                btnHead.addEventListener('click', () => {
+                    this.sandbox.targetBone = 'head';
+                    btnHead.className = 'px-2 py-0.5 rounded bg-cyan-500/30 border border-cyan-400 text-cyan-200 font-bold cursor-pointer';
+                    btnChest.className = 'px-2 py-0.5 rounded bg-white/5 border border-white/15 text-slate-400 cursor-pointer';
+                });
+                btnChest.addEventListener('click', () => {
+                    this.sandbox.targetBone = 'chest';
+                    btnChest.className = 'px-2 py-0.5 rounded bg-cyan-500/30 border border-cyan-400 text-cyan-200 font-bold cursor-pointer';
+                    btnHead.className = 'px-2 py-0.5 rounded bg-white/5 border border-white/15 text-slate-400 cursor-pointer';
+                });
+
+                // 快速点位传送与复活按钮
+                document.querySelectorAll('.tp-btn').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const tp = this.teleports[btn.dataset.tp];
+                        if (tp) {
+                            this.player.pos.copy(tp.pos);
+                            this.player.vel.set(0, 0, 0);
+                            this.player.yaw = tp.yaw;
+                            this.player.pitch = tp.pitch;
+                        }
+                    });
+                });
+
+                document.getElementById('btn-respawn-bots').addEventListener('click', () => {
+                    this.bots.forEach(b => this.respawnBot(b));
+                });
+
+                // 武器槽位按钮
+                document.querySelectorAll('.w-slot').forEach(btn => {
+                    btn.addEventListener('click', () => this.switchWeapon(parseInt(btn.dataset.w, 10)));
+                });
+
+                // 左下快捷射击 & 飞行爬升/下降按钮
+                const quickFire = document.getElementById('btn-quick-fire');
+                quickFire.addEventListener('mousedown', (e) => { e.stopPropagation(); this.audio.init(); this.mouseDown = true; this.fireWeapon(); });
+                quickFire.addEventListener('mouseup', () => { this.mouseDown = false; });
+                quickFire.addEventListener('touchstart', (e) => { e.preventDefault(); this.audio.init(); this.mouseDown = true; this.fireWeapon(); });
+                quickFire.addEventListener('touchend', () => { this.mouseDown = false; });
+
+                const btnUp = document.getElementById('btn-fly-up');
+                const btnDown = document.getElementById('btn-fly-down');
+                btnUp.addEventListener('mousedown', () => this.flyButtonUp = true);
+                btnUp.addEventListener('mouseup', () => this.flyButtonUp = false);
+                btnUp.addEventListener('touchstart', (e) => { e.preventDefault(); this.flyButtonUp = true; });
+                btnUp.addEventListener('touchend', () => this.flyButtonUp = false);
+
+                btnDown.addEventListener('mousedown', () => this.flyButtonDown = true);
+                btnDown.addEventListener('mouseup', () => this.flyButtonDown = false);
+                btnDown.addEventListener('touchstart', (e) => { e.preventDefault(); this.flyButtonDown = true; });
+                btnDown.addEventListener('touchend', () => this.flyButtonDown = false);
+            }
+
+            tryLockPointer() {
+                try {
+                    const p = this.renderer.domElement.requestPointerLock();
+                    if (p && p.catch) p.catch(() => {});
+                } catch (e) {}
+            }
+
+            toggleSandboxMenu() {
+                this.sandbox.menuOpen = !this.sandbox.menuOpen;
+                const panel = document.getElementById('sandbox-panel');
+                const chev = document.getElementById('menu-chevron');
+                panel.classList.toggle('hidden', !this.sandbox.menuOpen);
+                chev.textContent = this.sandbox.menuOpen ? '▼' : '▶';
+            }
+
+            toggleFeature(key) {
+                this.setFeature(key, !this.sandbox[key]);
+            }
+
+            setFeature(key, value) {
+                this.sandbox[key] = value;
+
+                if (key === 'aimAssist') {
+                    document.getElementById('chk-f1').checked = value;
+                    document.getElementById('badge-f1').classList.toggle('hidden', !value);
+                } else if (key === 'espEnabled') {
+                    document.getElementById('chk-f2').checked = value;
+                    document.getElementById('badge-f2').classList.toggle('hidden', !value);
+                    this.bots.forEach(b => {
+                        b.xrayShell.visible = value && b.alive;
+                    });
+                } else if (key === 'flyNoclip') {
+                    document.getElementById('chk-f3').checked = value;
+                    document.getElementById('badge-f3').classList.toggle('hidden', !value);
+                    const flyBar = document.getElementById('fly-controls-bar');
+                    flyBar.classList.toggle('hidden', !value);
+                    flyBar.classList.toggle('flex', value);
+                    this.player.vel.set(0, 0, 0);
+                    this.audio.playFlyToggle(value);
+                } else if (key === 'infAmmoNoRecoil') {
+                    document.getElementById('chk-f4').checked = value;
+                    document.getElementById('badge-f4').classList.toggle('hidden', !value);
+                    if (value) {
+                        this.recoilPitch = 0;
+                        this.recoilYaw = 0;
+                        const w = this.weapons[this.curWeapon];
+                        w.ammo = w.mag;
+                        this.updateAmmoHUD();
+                    }
+                }
+            }
+
+            switchWeapon(idx) {
+                if (idx === this.curWeapon || idx < 0 || idx >= this.weapons.length) return;
+                this.curWeapon = idx;
+                this.isReloading = false;
+                this.setSniperScope(false);
+
+                this.weaponMeshes.forEach((m, i) => m.visible = i === idx);
+                this.leftHandMesh.visible = idx !== 2;
+
+                document.querySelectorAll('.w-slot').forEach((btn, i) => {
+                    if (i === idx) {
+                        btn.classList.add('border-[#ff4655]', 'text-white');
+                        btn.classList.remove('border-transparent', 'text-slate-400');
+                    } else {
+                        btn.classList.remove('border-[#ff4655]', 'text-white');
+                        btn.classList.add('border-transparent', 'text-slate-400');
+                    }
+                });
+                this.updateAmmoHUD();
+            }
+
+            setSniperScope(scoped) {
+                this.isScoped = scoped;
+                const overlay = document.getElementById('sniper-scope-overlay');
+                if (scoped) {
+                    overlay.classList.remove('hidden');
+                    this.camera.fov = 26;
+                    this.viewmodelGroup.visible = false;
+                } else {
+                    overlay.classList.add('hidden');
+                    this.camera.fov = 74;
+                    this.viewmodelGroup.visible = true;
+                }
+                this.camera.updateProjectionMatrix();
+            }
+
+            startReload() {
+                const w = this.weapons[this.curWeapon];
+                if (this.curWeapon === 2 || this.isReloading || w.ammo === w.mag) return;
+                this.isReloading = true;
+                this.reloadTimer = 1.0;
+                this.setSniperScope(false);
+            }
+
+            updateAmmoHUD() {
+                const w = this.weapons[this.curWeapon];
+                document.getElementById('hud-ammo-cur').textContent = this.curWeapon === 2 ? '—' : (this.sandbox.infAmmoNoRecoil ? '∞' : w.ammo);
+                document.getElementById('hud-ammo-res').textContent = this.curWeapon === 2 ? '∞' : (this.sandbox.infAmmoNoRecoil ? '∞' : w.reserve);
+                document.getElementById('hud-weapon-name').textContent = w.name;
+            }
+
+            // ==========================================
+            // [F1] FOV 磁力吸附计算核心算法
+            // ==========================================
+            computeAimAssistTarget() {
+                if (!this.sandbox.aimAssist) {
+                    this.sandbox.lockedBot = null;
+                    return null;
+                }
+
+                const cx = window.innerWidth / 2;
+                const cy = window.innerHeight / 2;
+                let bestBot = null;
+                let minScreenDist = this.sandbox.fovRadius;
+                const worldPt = new THREE.Vector3();
+
+                this.bots.forEach(b => {
+                    if (!b.alive || b.collapseTimer > 0) return;
+
+                    // 获取目标骨骼世界坐标（头部 1.55m 或 胸部 1.06m）
+                    if (this.sandbox.targetBone === 'head') {
+                        b.headSphere.getWorldPosition(worldPt);
+                    } else {
+                        b.torso.getWorldPosition(worldPt);
+                    }
+
+                    const projected = worldPt.clone().project(this.camera);
+                    // 忽略在摄像机背后的目标
+                    if (projected.z > 1) return;
+
+                    const sx = (projected.x * 0.5 + 0.5) * window.innerWidth;
+                    const sy = (-projected.y * 0.5 + 0.5) * window.innerHeight;
+                    const dist2D = Math.hypot(sx - cx, sy - cy);
+
+                    if (dist2D <= minScreenDist) {
+                        minScreenDist = dist2D;
+                        bestBot = { bot: b, sx, sy, worldPt: worldPt.clone() };
+                    }
+                });
+
+                if (bestBot && (!this.sandbox.lockedBot || this.sandbox.lockedBot.bot !== bestBot.bot)) {
+                    this.audio.playLockBeep();
+                }
+                this.sandbox.lockedBot = bestBot;
+                return bestBot;
+            }
+
+            // 将玩家视角（yaw / pitch）精准吸附到目标世界坐标
+            snapAimToTarget(targetWorldPos, smoothFactor = 1.0) {
+                const eyePos = new THREE.Vector3(
+                    this.player.pos.x,
+                    this.player.pos.y + this.player.curEyeH,
+                    this.player.pos.z
+                );
+                const dir = targetWorldPos.clone().sub(eyePos).normalize();
+
+                // 根据相机 rotation.order = 'YXZ' 反解所需 yaw 与 pitch
+                const desiredYaw = Math.atan2(-dir.x, -dir.z);
+                const desiredPitch = Math.asin(Math.max(-0.999, Math.min(0.999, dir.y)));
+
+                // 处理角度环绕 (-PI ~ PI)
+                let deltaYaw = desiredYaw - this.player.yaw;
+                while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+                while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+
+                const deltaPitch = desiredPitch - this.player.pitch;
+
+                this.player.yaw += deltaYaw * smoothFactor;
+                this.player.pitch += deltaPitch * smoothFactor;
+                this.recoilPitch = 0;
+                this.recoilYaw = 0;
+
+                // 立即刷新相机变换以便后续射线命中判定100%对齐目标
+                this.camera.position.copy(eyePos);
+                this.camera.rotation.y = this.player.yaw;
+                this.camera.rotation.x = this.player.pitch;
+                this.camera.updateMatrixWorld();
+            }
+
+            // 执行武器射击
+            fireWeapon() {
+                const w = this.weapons[this.curWeapon];
+                if (this.isReloading || this.fireCooldown > 0) return;
+
+                if (this.curWeapon !== 2 && !this.sandbox.infAmmoNoRecoil && w.ammo <= 0) {
+                    this.startReload();
+                    return;
+                }
+
+                // 若开启 [F1] FOV 磁力吸附且圆圈内存在锁定目标，自动吸附并直接命中
+                const locked = this.computeAimAssistTarget();
+                if (this.sandbox.aimAssist && locked) {
+                    this.snapAimToTarget(locked.worldPt, this.sandbox.aimSmoothness);
+                }
+
+                this.fireCooldown = w.fireRate;
+                if (this.curWeapon !== 2 && !this.sandbox.infAmmoNoRecoil) {
+                    w.ammo--;
+                }
+                this.updateAmmoHUD();
+                this.audio.playWeaponFire(this.curWeapon);
+
+                if (this.curWeapon === 2) {
+                    this.kickZ = -0.16;
+                } else {
+                    this.kickZ = this.sandbox.infAmmoNoRecoil ? 0.02 : (this.curWeapon === 1 ? 0.16 : 0.08);
+                    this.muzzleStar.material.opacity = 0.95;
+                    this.muzzleLight.intensity = 3.2;
+                    if (this.curWeapon === 1) this.setSniperScope(false);
+                }
+
+                // 计算弹道散布（开启 [F4] 或 [F1] 锁定时零散布）
+                let spread = 0.0005;
+                if (!this.sandbox.infAmmoNoRecoil && !(this.sandbox.aimAssist && locked)) {
+                    const hSpd = Math.hypot(this.player.vel.x, this.player.vel.z);
+                    if (hSpd > 1.8 && !this.sandbox.flyNoclip) spread += 0.032;
+                    spread += this.recoilPitch * 0.25;
+                    this.recoilPitch = Math.min(0.14, this.recoilPitch + w.recoilPitch);
+                    this.recoilYaw += (Math.random() - 0.48) * w.recoilYaw;
+                }
+
+                const sx = (Math.random() - 0.5) * spread;
+                const sy = (Math.random() - 0.5) * spread;
+
+                const raycaster = new THREE.Raycaster();
+                raycaster.setFromCamera(new THREE.Vector2(sx, sy), this.camera);
+                if (this.curWeapon === 2) raycaster.far = 2.8;
+
+                const botTargets = [];
+                this.bots.forEach(b => {
+                    if (b.alive && b.collapseTimer <= 0) {
+                        botTargets.push(b.headSphere, b.torso, b.legL, b.legR);
+                    }
+                });
+
+                const hits = raycaster.intersectObjects([...botTargets, ...this.shootableMeshes], false);
+                const muzzlePos = new THREE.Vector3();
+                this.muzzleStar.getWorldPosition(muzzlePos);
+
+                if (hits.length > 0) {
+                    const hit = hits[0];
+                    if (this.curWeapon !== 2) this.spawnTracer(muzzlePos, hit.point);
+
+                    if (hit.object.userData && hit.object.userData.bot) {
+                        const bot = hit.object.userData.bot;
+                        const isHead = hit.object.userData.isHead;
+                        this.shotsHit++;
+                        if (isHead) this.headshots++;
+                        this.damageBot(bot, isHead ? w.headDmg : w.bodyDmg, isHead, hit.point);
+                    } else if (this.curWeapon !== 2) {
+                        this.spawnDecal(hit.point, hit.face.normal);
+                    }
+                } else if (this.curWeapon !== 2) {
+                    const endPt = raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, 85);
+                    this.spawnTracer(muzzlePos, endPt);
+                }
+
+                const hsPct = this.shotsHit > 0 ? Math.round((this.headshots / this.shotsHit) * 100) : 0;
+                document.getElementById('hud-stats').textContent = `击杀:${this.kills} · 爆头:${hsPct}%`;
+            }
+
+            damageBot(bot, dmg, isHead, hitPoint) {
+                if (!bot.alive || bot.collapseTimer > 0) return;
+                bot.hp = Math.max(0, bot.hp - dmg);
+
+                this.showDamagePopup(hitPoint, dmg, isHead);
+
+                if (bot.hp <= 0) {
+                    bot.collapseTimer = 0.32;
+                    bot.respawnTimer = 2.0;
+                    bot.xrayShell.visible = false;
+                    this.kills++;
+                    this.audio.playHeadshotDink();
+                } else {
+                    this.audio.playBodyHit();
+                }
+            }
+
+            respawnBot(bot) {
+                bot.hp = bot.maxHp;
+                bot.alive = true;
+                bot.collapseTimer = 0;
+                bot.group.visible = true;
+                bot.group.rotation.x = 0;
+                bot.group.position.set(bot.baseX, bot.baseY, bot.baseZ);
+                bot.xrayShell.visible = this.sandbox.espEnabled;
+            }
+
+            showDamagePopup(worldPos, dmg, isHead) {
+                const p = worldPos.clone().project(this.camera);
+                if (p.z > 1) return;
+                const sx = (p.x * 0.5 + 0.5) * window.innerWidth;
+                const sy = (-p.y * 0.5 + 0.5) * window.innerHeight;
+                const el = document.createElement('div');
+                el.className = 'damage-popup text-sm sm:text-base';
+                el.style.left = `${sx}px`;
+                el.style.top = `${sy}px`;
+                el.style.color = isHead ? '#fbbf24' : '#ffffff';
+                el.textContent = isHead ? `-${dmg} HEADSHOT` : `-${dmg}`;
+                document.getElementById('damage-layer').appendChild(el);
+                setTimeout(() => el.remove(), 800);
+            }
+
+            spawnTracer(start, end) {
+                const geo = new THREE.BufferGeometry().setFromPoints([start, end]);
+                const mat = new THREE.LineBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.78 });
+                const line = new THREE.Line(geo, mat);
+                this.scene.add(line);
+                this.tracers.push({ line, mat, life: 0.08 });
+            }
+
+            spawnDecal(pt, normal) {
+                const decal = new THREE.Mesh(
+                    new THREE.CircleGeometry(0.055, 8),
+                    new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
+                );
+                decal.position.copy(pt).addScaledVector(normal, 0.012);
+                decal.lookAt(pt.clone().add(normal));
+                this.scene.add(decal);
+                this.decals.push(decal);
+                if (this.decals.length > 40) this.scene.remove(this.decals.shift());
+            }
+
+            // 物理更新（区分常规重力行走模式 与 [F3] 自由飞行/穿墙模式）
+            updatePlayerMovement(dt) {
+                if (this.fireCooldown > 0) this.fireCooldown -= dt;
+                if (this.mouseDown && (this.weapons[this.curWeapon].auto || this.sandbox.aimAssist)) {
+                    this.fireWeapon();
+                }
+
+                // 方向键旋转视角辅助
+                const keyTurn = 1.9 * dt;
+                if (this.keys['ArrowLeft']) this.player.yaw += keyTurn;
+                if (this.keys['ArrowRight']) this.player.yaw -= keyTurn;
+                if (this.keys['ArrowUp']) this.player.pitch = Math.min(1.45, this.player.pitch + keyTurn * 0.7);
+                if (this.keys['ArrowDown']) this.player.pitch = Math.max(-1.45, this.player.pitch - keyTurn * 0.7);
+
+                if (this.isReloading) {
+                    this.reloadTimer -= dt;
+                    if (this.reloadTimer <= 0) {
+                        this.isReloading = false;
+                        const w = this.weapons[this.curWeapon];
+                        w.ammo = w.mag;
+                        this.updateAmmoHUD();
+                    }
+                }
+
+                this.recoilPitch = Math.max(0, this.recoilPitch - 0.14 * dt);
+                this.recoilYaw *= Math.pow(0.05, dt);
+                this.kickZ *= Math.pow(0.001, dt);
+                if (this.muzzleStar.material.opacity > 0) {
+                    this.muzzleStar.material.opacity = Math.max(0, this.muzzleStar.material.opacity - 14 * dt);
+                    this.muzzleLight.intensity = Math.max(0, this.muzzleLight.intensity - 45 * dt);
+                }
+
+                let fwd = 0, right = 0;
+                if (document.getElementById('start-overlay').classList.contains('hidden')) {
+                    if (this.keys['KeyW']) fwd += 1;
+                    if (this.keys['KeyS']) fwd -= 1;
+                    if (this.keys['KeyD']) right += 1;
+                    if (this.keys['KeyA']) right -= 1;
+                }
+                const len = Math.hypot(fwd, right);
+                if (len > 1) { fwd /= len; right /= len; }
+
+                if (this.sandbox.flyNoclip) {
+                    // ==========================================
+                    // [F3] 自由飞行 / 穿墙模式（无重力、无碰撞、三维视线飞行）
+                    // ==========================================
+                    const boost = this.keys['KeyE'] ? 2.2 : 1.0;
+                    const flySpeed = 14.0 * boost;
+
+                    const forwardVec = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.player.pitch, this.player.yaw, 0, 'YXZ'));
+                    const rightVec = new THREE.Vector3(1, 0, 0).applyEuler(new THREE.Euler(0, this.player.yaw, 0, 'YXZ'));
+
+                    const moveVec = new THREE.Vector3();
+                    moveVec.addScaledVector(forwardVec, fwd);
+                    moveVec.addScaledVector(rightVec, right);
+
+                    if (this.keys['Space'] || this.flyButtonUp) moveVec.y += 1.0;
+                    if (this.keys['ShiftLeft'] || this.keys['ControlLeft'] || this.flyButtonDown) moveVec.y -= 1.0;
+
+                    if (moveVec.lengthSq() > 0) moveVec.normalize();
+                    this.player.pos.addScaledVector(moveVec, flySpeed * dt);
+                    this.player.vel.set(0, 0, 0);
+                } else {
+                    // ==========================================
+                    // 常规战术移动与 AABB 墙体/台阶碰撞
+                    // ==========================================
+                    this.player.isCrouching = !!(this.keys['ControlLeft'] || this.keys['KeyC']);
+                    const targetH = this.player.isCrouching ? this.player.crouchEyeH : this.player.standEyeH;
+                    this.player.curEyeH += (targetH - this.player.curEyeH) * Math.min(1, 14 * dt);
+
+                    const baseSpd = 6.8 * this.weapons[this.curWeapon].speedMult;
+                    const spdMult = this.player.isCrouching ? 0.55 : (this.keys['ShiftLeft'] ? 0.6 : 1.0);
+                    const maxSpd = baseSpd * spdMult;
+
+                    const sinY = Math.sin(this.player.yaw);
+                    const cosY = Math.cos(this.player.yaw);
+                    const wishX = (-sinY * fwd + cosY * right) * maxSpd;
+                    const wishZ = (-cosY * fwd - sinY * right) * maxSpd;
+
+                    const accel = this.player.onGround ? 19.0 : 5.0;
+                    this.player.vel.x += (wishX - this.player.vel.x) * Math.min(1, accel * dt);
+                    this.player.vel.z += (wishZ - this.player.vel.z) * Math.min(1, accel * dt);
+                    this.player.vel.y -= 21.0 * dt;
+
+                    const stepH = 0.45;
+                    const r = this.player.radius;
+
+                    this.player.pos.x += this.player.vel.x * dt;
+                    this.resolveWallCollision('x', stepH, r);
+
+                    this.player.pos.z += this.player.vel.z * dt;
+                    this.resolveWallCollision('z', stepH, r);
+
+                    this.player.pos.y += this.player.vel.y * dt;
+                    let groundY = 0;
+                    for (let i = 0; i < this.colliders.length; i++) {
+                        const c = this.colliders[i];
+                        if (
+                            this.player.pos.x + r > c.minX && this.player.pos.x - r < c.maxX &&
+                            this.player.pos.z + r > c.minZ && this.player.pos.z - r < c.maxZ
+                        ) {
+                            if (c.maxY <= this.player.pos.y + 0.38 && c.maxY > groundY) groundY = c.maxY;
+                        }
+                    }
+                    if (this.player.pos.y <= groundY) {
+                        this.player.pos.y = groundY;
+                        this.player.vel.y = 0;
+                        this.player.onGround = true;
+                    } else {
+                        this.player.onGround = false;
+                    }
+                }
+
+                // 若按住左键且开启 [F1] 磁力吸附，持续平滑跟踪锁定目标
+                if (this.mouseDown && this.sandbox.aimAssist && this.sandbox.lockedBot) {
+                    this.snapAimToTarget(this.sandbox.lockedBot.worldPt, this.sandbox.aimSmoothness);
+                }
+
+                this.camera.position.set(this.player.pos.x, this.player.pos.y + this.player.curEyeH, this.player.pos.z);
+                this.camera.rotation.y = this.player.yaw + this.recoilYaw;
+                this.camera.rotation.x = this.player.pitch + this.recoilPitch;
+
+                // 手持武器摆动动画
+                const hSpd = Math.hypot(this.player.vel.x, this.player.vel.z);
+                if (hSpd > 0.2 && this.player.onGround) this.swayTimer += dt * 10;
+                const swX = Math.cos(this.swayTimer) * 0.008 * Math.min(1, hSpd / 5);
+                const swY = Math.abs(Math.sin(this.swayTimer)) * 0.008 * Math.min(1, hSpd / 5);
+                this.viewmodelGroup.position.set(0.26 + swX, -0.25 - swY - (this.isReloading ? 0.12 : 0), -0.46 + this.kickZ);
+            }
+
+            resolveWallCollision(axis, stepH, r) {
+                for (let i = 0; i < this.colliders.length; i++) {
+                    const c = this.colliders[i];
+                    if (
+                        this.player.pos.x + r > c.minX && this.player.pos.x - r < c.maxX &&
+                        this.player.pos.z + r > c.minZ && this.player.pos.z - r < c.maxZ &&
+                        this.player.pos.y < c.maxY - 0.02 && this.player.pos.y + 1.6 > c.minY
+                    ) {
+                        if (c.maxY - this.player.pos.y <= stepH) {
+                            this.player.pos.y = c.maxY;
+                            continue;
+                        }
+                        if (axis === 'x') {
+                            if (this.player.vel.x > 0) this.player.pos.x = c.minX - r;
+                            else if (this.player.vel.x < 0) this.player.pos.x = c.maxX + r;
+                            this.player.vel.x = 0;
+                        } else {
+                            if (this.player.vel.z > 0) this.player.pos.z = c.minZ - r;
+                            else if (this.player.vel.z < 0) this.player.pos.z = c.maxZ + r;
+                            this.player.vel.z = 0;
+                        }
+                    }
+                }
+            }
+
+            // ==========================================
+            // 渲染 2D 透视 ESP + FOV 磁力圆环 + 准星叠加层
+            // ==========================================
+            renderESPOverlay() {
+                const ctx = this.espCtx;
+                const w = this.espCanvas.width;
+                const h = this.espCanvas.height;
+                if (!w || !h) return;
+
+                ctx.clearRect(0, 0, w, h);
+
+                const cx = w / 2;
+                const cy = h / 2;
+
+                // 1. 绘制屏幕中心战术十字准星
+                ctx.strokeStyle = '#12d6b0';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(cx - 10, cy); ctx.lineTo(cx - 4, cy);
+                ctx.moveTo(cx + 4, cy);  ctx.lineTo(cx + 10, cy);
+                ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy - 4);
+                ctx.moveTo(cx, cy + 4);  ctx.lineTo(cx, cy + 10);
+                ctx.stroke();
+
+                // 2. [F1] 绘制 FOV 磁力吸附圆圈与锁定指示线
+                if (this.sandbox.aimAssist && !this.isScoped) {
+                    const r = this.sandbox.fovRadius;
+                    const locked = this.sandbox.lockedBot;
+
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                    ctx.strokeStyle = locked ? 'rgba(56, 189, 248, 0.85)' : 'rgba(56, 189, 248, 0.38)';
+                    ctx.lineWidth = locked ? 2 : 1.5;
+                    ctx.setLineDash([6, 4]);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+
+                    if (locked) {
+                        // 从准星中心到锁定骨骼的磁力牵引线
+                        ctx.beginPath();
+                        ctx.moveTo(cx, cy);
+                        ctx.lineTo(locked.sx, locked.sy);
+                        ctx.strokeStyle = 'rgba(255, 70, 85, 0.85)';
+                        ctx.lineWidth = 1.5;
+                        ctx.stroke();
+
+                        // 目标骨骼锁定菱形框
+                        ctx.strokeStyle = '#fbbf24';
+                        ctx.lineWidth = 2;
+                        ctx.strokeRect(locked.sx - 7, locked.sy - 7, 14, 14);
+                    }
+                    ctx.restore();
+                }
+
+                // 3. [F2] 绘制全图透视 ESP 2D 边界框、头部圆点、血条、距离与底部引导线
+                if (this.sandbox.espEnabled) {
+                    const headWorld = new THREE.Vector3();
+                    const feetWorld = new THREE.Vector3();
+
+                    this.bots.forEach(b => {
+                        if (!b.alive || b.collapseTimer > 0) return;
+
+                        b.headSphere.getWorldPosition(headWorld);
+                        feetWorld.set(b.group.position.x, b.group.position.y, b.group.position.z);
+
+                        const dist = feetWorld.distanceTo(this.camera.position);
+                        const headTopWorld = headWorld.clone().add(new THREE.Vector3(0, 0.22, 0));
+
+                        const pTop = headTopWorld.project(this.camera);
+                        const pBot = feetWorld.project(this.camera);
+                        const pHead = headWorld.project(this.camera);
+
+                        if (pTop.z > 1 || pBot.z > 1) return;
+
+                        const topY = (-pTop.y * 0.5 + 0.5) * h;
+                        const botY = (-pBot.y * 0.5 + 0.5) * h;
+                        const centerX = (pBot.x * 0.5 + 0.5) * w;
+                        const headX = (pHead.x * 0.5 + 0.5) * w;
+                        const headY = (-pHead.y * 0.5 + 0.5) * h;
+
+                        const boxH = Math.max(14, botY - topY);
+                        const boxW = boxH * 0.46;
+                        const boxX = centerX - boxW / 2;
+
+                        const isCurrentLocked = this.sandbox.lockedBot && this.sandbox.lockedBot.bot === b;
+                        const boxColor = isCurrentLocked ? '#fbbf24' : '#ff4655';
+
+                        // 2D 透视外框
+                        ctx.strokeStyle = boxColor;
+                        ctx.lineWidth = isCurrentLocked ? 2.2 : 1.5;
+                        ctx.strokeRect(boxX, topY, boxW, boxH);
+
+                        // 左侧垂直血条
+                        const hpRatio = b.hp / b.maxHp;
+                        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+                        ctx.fillRect(boxX - 5, topY, 3, boxH);
+                        ctx.fillStyle = hpRatio > 0.4 ? '#12d6b0' : '#ff4655';
+                        ctx.fillRect(boxX - 5, topY + boxH * (1 - hpRatio), 3, boxH * hpRatio);
+
+                        // 头部精确红点标记
+                        ctx.fillStyle = '#fbbf24';
+                        ctx.beginPath();
+                        ctx.arc(headX, headY, 3, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        // 顶部点位名与距离标签
+                        ctx.font = 'bold 11px "JetBrains Mono", "Noto Sans SC", sans-serif';
+                        ctx.textAlign = 'center';
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillText(`${b.name} [${dist.toFixed(1)}m]`, centerX, topY - 5);
+
+                        // 底部屏幕中心到敌人的引导射线 (Tracers)
+                        if (this.sandbox.espTracers) {
+                            ctx.beginPath();
+                            ctx.moveTo(cx, h - 10);
+                            ctx.lineTo(centerX, botY);
+                            ctx.strokeStyle = isCurrentLocked ? 'rgba(251, 191, 36, 0.7)' : 'rgba(255, 70, 85, 0.35)';
+                            ctx.lineWidth = 1;
+                            ctx.stroke();
+                        }
+                    });
+                }
+            }
+
+            // 更新机器人巡逻、坐标显示与小地图
+            updateWorldAndTelemetry(dt) {
+                const nowSec = performance.now() * 0.001;
+
+                this.bots.forEach(b => {
+                    if (b.collapseTimer > 0) {
+                        b.collapseTimer -= dt;
+                        b.group.rotation.x = Math.min(Math.PI / 2, b.group.rotation.x + 5.5 * dt);
+                        if (b.collapseTimer <= 0) {
+                            b.alive = false;
+                            b.group.visible = false;
+                        }
+                        return;
+                    }
+
+                    if (!b.alive) {
+                        b.respawnTimer -= dt;
+                        if (b.respawnTimer <= 0) this.respawnBot(b);
+                        return;
+                    }
+
+                    if (this.sandbox.movingBots) {
+                        const off = Math.sin(nowSec * 2.1 + b.phase) * b.range;
+                        if (b.axis === 'x') b.group.position.x = b.baseX + off;
+                        else b.group.position.z = b.baseZ + off;
+                    }
+                });
+
+                // 更新 FOV 锁定状态
+                this.computeAimAssistTarget();
+
+                // 更新子弹曳光消失
+                for (let i = this.tracers.length - 1; i >= 0; i--) {
+                    const tr = this.tracers[i];
+                    tr.life -= dt;
+                    if (tr.life <= 0) {
+                        this.scene.remove(tr.line);
+                        this.tracers.splice(i, 1);
+                    } else {
+                        tr.mat.opacity = tr.life / 0.08;
+                    }
+                }
+
+                // 更新左上角坐标与当前区域名称
+                document.getElementById('hud-coords').textContent =
+                    `XYZ: ${this.player.pos.x.toFixed(1)} / ${this.player.pos.y.toFixed(1)} / ${this.player.pos.z.toFixed(1)}`;
+
+                let zoneName = this.sandbox.flyNoclip ? '自由飞行高空视角' : '三点圣殿通道';
+                if (!this.sandbox.flyNoclip) {
+                    for (let i = 0; i < this.zoneAreas.length; i++) {
+                        const z = this.zoneAreas[i];
+                        if (
+                            this.player.pos.x >= z.minX && this.player.pos.x <= z.maxX &&
+                            this.player.pos.z >= z.minZ && this.player.pos.z <= z.maxZ
+                        ) {
+                            zoneName = z.label;
+                            break;
+                        }
+                    }
+                }
+                document.getElementById('hud-zone-label').textContent = zoneName;
+            }
+
+            renderMinimap() {
+                const ctx = this.minimapCtx;
+                const w = this.minimapCanvas.width;
+                const h = this.minimapCanvas.height;
+                if (!w || !h) return;
+
+                ctx.fillStyle = '#0b131e';
+                ctx.fillRect(0, 0, w, h);
+
+                const cx = w / 2;
+                const cy = h / 2;
+                const scale = w / 98;
+
+                ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+                ctx.fillRect(cx - 45 * scale, cy - 46 * scale, 90 * scale, 92 * scale);
+
+                this.colliders.forEach(c => {
+                    ctx.fillStyle = c.isRamp ? 'rgba(245, 158, 11, 0.45)' : 'rgba(203, 213, 225, 0.45)';
+                    const rx = cx + c.minX * scale;
+                    const ry = cy + c.minZ * scale;
+                    const rw = (c.maxX - c.minX) * scale;
+                    const rd = (c.maxZ - c.minZ) * scale;
+                    ctx.fillRect(rx, ry, Math.max(1.2, rw), Math.max(1.2, rd));
+                });
+
+                this.bots.forEach(b => {
+                    if (!b.alive) return;
+                    const bx = cx + b.group.position.x * scale;
+                    const by = cy + b.group.position.z * scale;
+                    ctx.beginPath();
+                    ctx.arc(bx, by, 2.3, 0, Math.PI * 2);
+                    ctx.fillStyle = '#ff4655';
+                    ctx.fill();
+                });
+
+                const px = cx + this.player.pos.x * scale;
+                const py = cy + this.player.pos.z * scale;
+                ctx.save();
+                ctx.translate(px, py);
+                ctx.rotate(-this.player.yaw);
+
+                ctx.fillStyle = '#12d6b0';
+                ctx.beginPath();
+                ctx.moveTo(0, -5);
+                ctx.lineTo(3.5, 4);
+                ctx.lineTo(-3.5, 4);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+            }
+
+            updateFPS() {
+                this.fpsFrames++;
+                const now = performance.now();
+                const elapsed = now - this.fpsLastTime;
+                if (elapsed >= 350) {
+                    const fps = Math.round((this.fpsFrames * 1000) / elapsed);
+                    const ms = (elapsed / this.fpsFrames).toFixed(1);
+                    this.fpsFrames = 0;
+                    this.fpsLastTime = now;
+
+                    const fpsEl = document.getElementById('hud-fps');
+                    fpsEl.textContent = fps;
+                    fpsEl.className = 'font-black text-sm ' + (fps >= 50 ? 'text-emerald-400' : 'text-amber-300');
+                    document.getElementById('hud-frametime').textContent = `(${ms}ms)`;
+                }
+            }
+
+            handleResize() {
+                const w = window.innerWidth;
+                const h = window.innerHeight;
+                this.camera.aspect = w / h;
+                this.camera.updateProjectionMatrix();
+                this.renderer.setSize(w, h);
+
+                this.espCanvas.width = w;
+                this.espCanvas.height = h;
+
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                const rect = this.minimapCanvas.getBoundingClientRect();
+                if (rect.width > 0) {
+                    this.minimapCanvas.width = rect.width * dpr;
+                    this.minimapCanvas.height = rect.height * dpr;
+                }
+            }
+
+            animate() {
+                requestAnimationFrame(this.animate);
+                const dt = Math.min(this.clock.getDelta(), 0.05);
+
+                this.updatePlayerMovement(dt);
+                this.updateWorldAndTelemetry(dt);
+                this.renderESPOverlay();
+                this.renderMinimap();
+                this.updateFPS();
+
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+
+        window.onload = function () {
+            window.sandboxApp = new SanctuarySandboxApp();
+        };
+    </script>
+</body>
+</html>
